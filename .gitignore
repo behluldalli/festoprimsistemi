@@ -1,0 +1,6 @@
+.env
+.venv/
+.venv-1/
+__pycache__/
+*.pyc
+prim_app.db

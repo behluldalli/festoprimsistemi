@@ -1,0 +1,50 @@
+"""Uygulama genelinde kullanılan sabitler."""
+
+ROLE_ADMIN = "admin"
+ROLE_EMPLOYEE = "employee"
+
+DEFAULT_ADMIN_USERNAME = "admin"
+DEFAULT_ADMIN_PASSWORD = "admin123"
+
+SPLASH_DURATION_MS = 2000
+SPLASH_FADE_STEPS = 50
+SPLASH_FADE_INTERVAL_MS = 30
+FESTO_START_IMAGE = "festo.png"
+FESTO_LOGIN_IMAGE = "festo100.png"
+
+BONUS_TYPES = (
+    "90-100-130 Linear",
+    "90-100 Linear Cap",
+    "100 Threshold",
+)
+
+PERIOD_QUARTER = "Çeyrek"
+PERIOD_YEAR_END = "Yıl Sonu"
+PAYMENT_PERIODS = (PERIOD_QUARTER, PERIOD_YEAR_END)
+PERIODS = PAYMENT_PERIODS
+
+ACHIEVEMENT_PERIODS = ("Q1", "Q2", "Q3", "Q4")
+
+PERIOD_LABELS = {
+    "Q1": "Q1 Çeyrek",
+    "Q2": "Q2 Çeyrek",
+    "Q3": "Q3 Çeyrek",
+    "Q4": "Q4 Çeyrek",
+}
+
+DEFAULT_BONUS_TYPE = BONUS_TYPES[0]
+MAX_TARGETS_PER_PERIOD = 12
+NONE_TOPIC_LABEL = "Konu seçin"
+
+ACHIEVEMENT_MIN = 0.90
+ACHIEVEMENT_FULL = 1.00
+BASE_EARN_RATIO = 0.35
+VARIABLE_EARN_RATIO = 0.65
+
+CAP_MULTIPLIER_QUARTER = 1.1
+CAP_MULTIPLIER_YEAR_END = 2.0
+OVERACHIEVE_DENOMINATOR_QUARTER = 0.10
+OVERACHIEVE_DENOMINATOR_YEAR_END = 0.30
+
+# Excel H1 hücresi: Q1–Q4 çeyrek sayfaları; yıl sonu değerlendirme sayfası ayrı
+YEAR_END_PERIOD_CODES = frozenset({"YEAR END", "YIL SONU", "YEAREND", "YILSONU"})

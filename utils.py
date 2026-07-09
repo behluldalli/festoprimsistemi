@@ -2,8 +2,32 @@
 
 
 def parse_decimal(value: str) -> float:
-    """Türkçe sayı formatını (1.234,56 veya 95,5) float'a çevirir."""
-    return float(value.strip().replace(".", "").replace(",", "."))
+    """Türkçe sayı formatlarını okur: 85.000, 8.500.000, 85000.0, 85.000,00"""
+    text = value.strip().replace(" ", "")
+    if not text:
+        raise ValueError("Sayı boş olamaz.")
+    if "," in text:
+        return float(text.replace(".", "").replace(",", "."))
+    if "." in text:
+        parts = text.split(".")
+        if len(parts) > 2 and all(part.isdigit() for part in parts):
+            return float("".join(parts))
+        if (
+            len(parts) == 2
+            and parts[0].isdigit()
+            and parts[1].isdigit()
+            and len(parts[1]) == 3
+        ):
+            return float(parts[0] + parts[1])
+    return float(text)
+
+
+def format_decimal_input(value: float | int | str) -> str:
+    """Form alanlarında gösterilecek sayı metni."""
+    number = float(value or 0)
+    if abs(number - round(number)) < 0.00001:
+        return str(int(round(number)))
+    return f"{number:.2f}".replace(".", ",")
 
 
 def format_money(amount: float) -> str:

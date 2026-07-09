@@ -173,7 +173,7 @@ class SplashFrame(ctk.CTkFrame):
                 self,
                 text="",
                 font=ctk.CTkFont(size=16, weight="bold"),
-                text_color="#1a7f37",
+                text_color="#0091DC",
                 fg_color="#ffffff",
             )
             self._status_label.place(relx=0.5, rely=0.97, anchor="s")

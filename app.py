@@ -8,6 +8,7 @@ import traceback
 
 import customtkinter as ctk
 from tkinter import messagebox
+import tkinter as tk
 
 from constants import (
     FESTO_LOGIN_IMAGE,
@@ -30,9 +31,13 @@ class PrimApp(ctk.CTk):
 
         apply_app_theme(self)
 
-        self.title("Prim Yönetim Sistemi")
-        self.geometry("1280x760")
-        self.minsize(1100, 680)
+        self.title("Festo — Prim Yönetim")
+        self.geometry("1366x800")
+        self.minsize(1200, 720)
+        try:
+            self.state("zoomed")
+        except tk.TclError:
+            pass
 
         self.current_view = None
         self._startup_splash: SplashFrame | None = None

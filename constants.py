@@ -26,15 +26,28 @@ PERIODS = PAYMENT_PERIODS
 ACHIEVEMENT_PERIODS = ("Q1", "Q2", "Q3", "Q4")
 
 PERIOD_LABELS = {
-    "Q1": "Q1 Çeyrek",
-    "Q2": "Q2 Çeyrek",
-    "Q3": "Q3 Çeyrek",
-    "Q4": "Q4 Çeyrek",
+    "Q1": "Q1",
+    "Q2": "Q2",
+    "Q3": "Q3",
+    "Q4": "Q4",
+}
+
+PERIOD_DESCRIPTIONS = {
+    "Q1": "1. çeyrek hedefleri",
+    "Q2": "2. çeyrek hedefleri",
+    "Q3": "3. çeyrek hedefleri",
+    "Q4": "4. çeyrek hedefleri",
 }
 
 DEFAULT_BONUS_TYPE = BONUS_TYPES[0]
 MAX_TARGETS_PER_PERIOD = 12
+DEFAULT_VISIBLE_TARGET_SLOTS = 2
 NONE_TOPIC_LABEL = "Konu seçin"
+
+# Excel import üst sınırı (şablonda Hedef 1-7 + Yıl Sonu 1-2)
+GRID_QUARTER_TARGETS = 7
+GRID_YEAR_END_TARGETS = 2
+GRID_TARGET_SLOTS = GRID_QUARTER_TARGETS + GRID_YEAR_END_TARGETS
 
 ACHIEVEMENT_MIN = 0.90
 ACHIEVEMENT_FULL = 1.00

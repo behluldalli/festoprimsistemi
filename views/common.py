@@ -7,7 +7,7 @@ from tkinter import ttk
 
 import customtkinter as ctk
 
-from views.theme import COLORS, FONTS, _TREE_STYLE, danger_button, ghost_button, primary_button
+from views.theme import COLORS, FONTS, FESTO_BLUE, _TREE_STYLE, danger_button, ghost_button, primary_button
 
 # Geriye dönük uyumluluk — eski excel header kaldırıldı
 
@@ -157,23 +157,30 @@ def make_option_menu(parent: tk.Misc, values: list[str], **kwargs) -> ctk.CTkOpt
     return ctk.CTkOptionMenu(
         parent,
         values=values,
-        height=36,
-        corner_radius=8,
+        height=28,
+        corner_radius=3,
         font=FONTS["body"],
         dropdown_font=FONTS["body"],
+        fg_color="#FFFFFF",
+        button_color=FESTO_BLUE,
+        button_hover_color=FESTO_BLUE_HOVER,
         **kwargs,
     )
 
 
 def make_entry(parent: tk.Misc, **kwargs) -> ctk.CTkEntry:
-    return ctk.CTkEntry(
-        parent,
-        height=36,
-        corner_radius=8,
-        font=FONTS["body"],
-        border_color=COLORS["card_border"],
-        **kwargs,
-    )
+    from views.theme import EXCEL
+
+    options = {
+        "height": 32,
+        "corner_radius": 3,
+        "font": FONTS["body"],
+        "border_color": EXCEL["border"],
+        "border_width": 1,
+        "fg_color": "#FFFFFF",
+    }
+    options.update(kwargs)
+    return ctk.CTkEntry(parent, **options)
 
 
 def stat_card(parent: tk.Misc, label: str, value: str = "-") -> ctk.CTkLabel:

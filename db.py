@@ -921,7 +921,12 @@ def save_employee_bonus_plan(
                         (topic_id,),
                     )
                     if topic:
-                        target_name = topic["name"]
+                        topic_name = topic["name"]
+                        if not target_name or target_name.startswith("Hedef "):
+                            target_name = topic_name
+                        elif target_name == topic_name:
+                            target_name = topic_name
+                        # Aksi halde özel ad korunur (örn. "Satış Hedefi #2")
                     else:
                         topic_id = None
 
@@ -981,6 +986,7 @@ def list_achievement_rows(employee_id: int, period_code: str) -> list[Row]:
         achievement = achievements.get(int(target["target_no"]), {})
         rows.append(
             {
+                "period_code": period_code,
                 "target_no": int(target["target_no"]),
                 "topic_id": target.get("topic_id"),
                 "target_name": target["target_name"],
@@ -991,6 +997,16 @@ def list_achievement_rows(employee_id: int, period_code: str) -> list[Row]:
                 "earned_bonus": achievement.get("earned_bonus"),
             }
         )
+    return rows
+
+
+def list_all_achievement_rows(employee_id: int) -> list[Row]:
+    """Çalışanın Q1–Q4 tüm hedeflerini gerçekleşme verileriyle döner."""
+    from constants import ACHIEVEMENT_PERIODS
+
+    rows: list[Row] = []
+    for period_code in ACHIEVEMENT_PERIODS:
+        rows.extend(list_achievement_rows(employee_id, period_code))
     return rows
 
 

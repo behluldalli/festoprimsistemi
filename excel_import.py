@@ -151,7 +151,6 @@ def import_bonus_excel(
 
         department = str(ws.cell(row_idx, 2).value or "").strip()
         position = str(ws.cell(row_idx, 3).value or "").strip()
-        total_bonus = float(ws.cell(row_idx, 4).value or 0)
 
         employee = find_employee_by_name(full_name)
         if employee is None:
@@ -185,6 +184,8 @@ def import_bonus_excel(
         if not plan_targets:
             summary["skipped_rows"] += 1
             continue
+
+        total_bonus = sum(t["target_amount"] for t in plan_targets)
 
         save_employee_bonus_plan(
             employee["id"],

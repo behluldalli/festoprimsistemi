@@ -120,10 +120,22 @@ class LoginView(ctk.CTkFrame):
         logo_path = resolve_asset(FESTO_START_IMAGE)
         if not logo_path.exists():
             return
-        pil_image = Image.open(logo_path).convert("RGBA")
-        pil_image.thumbnail((120, 40), Image.Resampling.LANCZOS)
-        self._logo_image = ctk.CTkImage(light_image=pil_image, dark_image=pil_image, size=pil_image.size)
-        ctk.CTkLabel(parent, image=self._logo_image, text="").pack()
+        pil_image = Image.open(logo_path)
+        if pil_image.mode == "P":
+            pil_image = pil_image.convert("RGBA" if "transparency" in pil_image.info else "RGB")
+        elif pil_image.mode not in ("RGB", "RGBA"):
+            pil_image = pil_image.convert("RGBA")
+        # Oranı koru — sıkıştırma / bozma yok
+        pil_image.thumbnail((140, 42), Image.Resampling.LANCZOS)
+        if pil_image.mode == "RGBA":
+            bg = Image.new("RGBA", pil_image.size, (255, 255, 255, 255))
+            pil_image = Image.alpha_composite(bg, pil_image).convert("RGB")
+        self._logo_image = ctk.CTkImage(
+            light_image=pil_image,
+            dark_image=pil_image,
+            size=pil_image.size,
+        )
+        ctk.CTkLabel(parent, image=self._logo_image, text="", fg_color="transparent").pack()
 
     def _login(self) -> None:
         user = authenticate_user(self.username_entry.get(), self.password_entry.get())

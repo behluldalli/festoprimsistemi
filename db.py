@@ -20,20 +20,6 @@ from constants import (
 Row = dict[str, Any]
 
 _EMPLOYEE_COLUMNS = "id, full_name, department, position"
-_BONUS_RESULT_COLUMNS = """
-    br.id,
-    br.employee_id,
-    e.full_name,
-    br.period,
-    br.period_code,
-    br.target_no,
-    br.target_name,
-    br.target_bonus,
-    br.achievement_rate,
-    br.bonus_type,
-    br.earned_bonus,
-    br.created_at
-"""
 _USER_COLUMNS = "id, username, password_hash, role, employee_id, is_active"
 
 _SCHEMA_STATEMENTS = (
@@ -55,22 +41,6 @@ _SCHEMA_STATEMENTS = (
         role ENUM('admin', 'employee') NOT NULL,
         employee_id INT NULL,
         is_active TINYINT(1) NOT NULL DEFAULT 1,
-        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (employee_id) REFERENCES employees(id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS bonus_results (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        employee_id INT NOT NULL,
-        period VARCHAR(50) NOT NULL,
-        period_code VARCHAR(10) NULL,
-        target_no INT NULL,
-        target_name VARCHAR(255) NOT NULL,
-        target_bonus DOUBLE NOT NULL,
-        achievement_rate DOUBLE NOT NULL,
-        bonus_type VARCHAR(100) NOT NULL,
-        earned_bonus DOUBLE NOT NULL,
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (employee_id) REFERENCES employees(id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
@@ -235,34 +205,8 @@ def _column_exists(conn: pymysql.connections.Connection, table: str, column: str
     return row is not None
 
 
-def _index_exists(conn: pymysql.connections.Connection, table: str, index_name: str) -> bool:
-    row = _fetchone(
-        conn,
-        """
-        SELECT 1 AS found
-        FROM information_schema.statistics
-        WHERE table_schema = %s AND table_name = %s AND index_name = %s
-        LIMIT 1
-        """,
-        (MYSQL_DATABASE, table, index_name),
-    )
-    return row is not None
-
-
 def _run_migrations(conn: pymysql.connections.Connection) -> None:
     with conn.cursor() as cursor:
-        if not _column_exists(conn, "bonus_results", "period_code"):
-            cursor.execute("ALTER TABLE bonus_results ADD COLUMN period_code VARCHAR(10) NULL")
-        if not _column_exists(conn, "bonus_results", "target_no"):
-            cursor.execute("ALTER TABLE bonus_results ADD COLUMN target_no INT NULL")
-        if not _index_exists(conn, "bonus_results", "uq_bonus_result"):
-            cursor.execute(
-                """
-                ALTER TABLE bonus_results
-                ADD UNIQUE KEY uq_bonus_result (employee_id, period_code, target_no)
-                """
-            )
-
         if _table_exists(conn, "achievement_entries") and _column_exists(
             conn, "achievement_entries", "slot_code"
         ):
@@ -294,9 +238,50 @@ def _run_migrations(conn: pymysql.connections.Connection) -> None:
                 and int(slot_count["cnt"]) > 0
             ):
                 _migrate_slots_to_targets(conn)
+            cursor.execute("DROP TABLE employee_bonus_slots")
+
+        _migrate_bonus_results_to_achievements(conn)
 
         _release_stale_inactive_usernames(conn)
         _migrate_targets_topic_id(conn)
+
+
+def _migrate_bonus_results_to_achievements(conn: pymysql.connections.Connection) -> None:
+    """Eski bonus_results tablosundaki kayıtları achievement_entries'e taşır ve tabloyu kaldırır."""
+    if not _table_exists(conn, "bonus_results"):
+        return
+
+    rows = _fetchall(
+        conn,
+        """
+        SELECT employee_id, period_code, target_no, achievement_rate, earned_bonus
+        FROM bonus_results
+        WHERE period_code IS NOT NULL AND target_no IS NOT NULL
+        """,
+    )
+    for row in rows:
+        _execute(
+            conn,
+            """
+            INSERT INTO achievement_entries (
+                employee_id, period_code, target_no, achievement_rate, earned_bonus
+            )
+            VALUES (%s, %s, %s, %s, %s)
+            ON DUPLICATE KEY UPDATE
+                achievement_rate = VALUES(achievement_rate),
+                earned_bonus = VALUES(earned_bonus)
+            """,
+            (
+                row["employee_id"],
+                row["period_code"],
+                row["target_no"],
+                float(row["achievement_rate"] or 0),
+                float(row["earned_bonus"] or 0),
+            ),
+        )
+
+    with conn.cursor() as cursor:
+        cursor.execute("DROP TABLE bonus_results")
 
 
 def _migrate_targets_topic_id(conn: pymysql.connections.Connection) -> None:
@@ -525,138 +510,107 @@ def list_employees() -> list[Row]:
         )
 
 
-# ---------------------------------------------------------------------------
-# Prim sonuçları
-# ---------------------------------------------------------------------------
-
-
-def save_bonus_result(
-    employee_id: int,
-    period: str,
-    target_name: str,
-    target_bonus: float,
-    achievement_rate: float,
-    bonus_type: str,
-    earned_bonus: float,
-    *,
-    period_code: str | None = None,
-    target_no: int | None = None,
-) -> int:
-    return upsert_bonus_result(
-        employee_id,
-        period,
-        target_name,
-        target_bonus,
-        achievement_rate,
-        bonus_type,
-        earned_bonus,
-        period_code=period_code,
-        target_no=target_no,
-    )
-
-
-def upsert_bonus_result(
-    employee_id: int,
-    period: str,
-    target_name: str,
-    target_bonus: float,
-    achievement_rate: float,
-    bonus_type: str,
-    earned_bonus: float,
-    *,
-    period_code: str | None = None,
-    target_no: int | None = None,
-) -> int:
+def list_inactive_employees() -> list[Row]:
     with get_connection() as conn:
-        if period_code is not None and target_no is not None:
-            _execute(
-                conn,
-                """
-                INSERT INTO bonus_results (
-                    employee_id, period, period_code, target_no, target_name,
-                    target_bonus, achievement_rate, bonus_type, earned_bonus
-                )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-                ON DUPLICATE KEY UPDATE
-                    period = VALUES(period),
-                    target_name = VALUES(target_name),
-                    target_bonus = VALUES(target_bonus),
-                    achievement_rate = VALUES(achievement_rate),
-                    bonus_type = VALUES(bonus_type),
-                    earned_bonus = VALUES(earned_bonus)
-                """,
-                (
-                    employee_id,
-                    period,
-                    period_code,
-                    target_no,
-                    target_name,
-                    target_bonus,
-                    achievement_rate,
-                    bonus_type,
-                    earned_bonus,
-                ),
-            )
-            row = _fetchone(
-                conn,
-                """
-                SELECT id FROM bonus_results
-                WHERE employee_id = %s AND period_code = %s AND target_no = %s
-                """,
-                (employee_id, period_code, target_no),
-            )
-            conn.commit()
-            assert row is not None
-            return int(row["id"])
-
-        result_id = _execute(
+        return _fetchall(
             conn,
             """
-            INSERT INTO bonus_results (
-                employee_id, period, period_code, target_no, target_name,
-                target_bonus, achievement_rate, bonus_type, earned_bonus
-            )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-            """,
-            (
-                employee_id,
-                period,
-                period_code,
-                target_no,
-                target_name,
-                target_bonus,
-                achievement_rate,
-                bonus_type,
-                earned_bonus,
-            ),
-        )
-        conn.commit()
-        return result_id
-
-
-def list_bonus_results() -> list[Row]:
-    with get_connection() as conn:
-        return _fetchall(
-            conn,
-            f"""
-            SELECT {_BONUS_RESULT_COLUMNS}
-            FROM bonus_results br
-            JOIN employees e ON e.id = br.employee_id
-            ORDER BY br.created_at DESC, br.id DESC
+            SELECT
+                e.id,
+                e.full_name,
+                e.department,
+                e.position,
+                e.is_active,
+                e.created_at
+            FROM employees e
+            WHERE e.is_active = 0
+            ORDER BY e.full_name
             """,
         )
 
 
-def list_bonus_results_for_employee(employee_id: int) -> list[Row]:
+def get_employee_record(employee_id: int) -> Row | None:
+    """Aktif veya arşivlenmiş çalışanı döner."""
+    with get_connection() as conn:
+        return _fetchone(
+            conn,
+            """
+            SELECT
+                e.id,
+                e.full_name,
+                e.department,
+                e.position,
+                e.is_active,
+                e.created_at,
+                (
+                    SELECT u.username
+                    FROM users u
+                    WHERE u.employee_id = e.id
+                    ORDER BY u.id DESC
+                    LIMIT 1
+                ) AS username
+            FROM employees e
+            WHERE e.id = %s
+            """,
+            (employee_id,),
+        )
+
+
+def employee_has_stored_data(employee_id: int) -> bool:
+    with get_connection() as conn:
+        row = _fetchone(
+            conn,
+            """
+            SELECT
+                EXISTS(
+                    SELECT 1 FROM employee_bonus_profiles
+                    WHERE employee_id = %s AND total_bonus > 0
+                ) AS has_profile,
+                EXISTS(
+                    SELECT 1 FROM employee_bonus_targets WHERE employee_id = %s
+                ) AS has_targets,
+                EXISTS(
+                    SELECT 1 FROM achievement_entries WHERE employee_id = %s
+                ) AS has_achievements
+            """,
+            (employee_id, employee_id, employee_id),
+        )
+    if row is None:
+        return False
+    return any(bool(row[key]) for key in ("has_profile", "has_targets", "has_achievements"))
+
+
+# ---------------------------------------------------------------------------
+# Prim geçmişi (achievement_entries + plan hedefleri)
+# ---------------------------------------------------------------------------
+
+
+def list_employee_bonus_history(employee_id: int) -> list[Row]:
+    """Çalışanın gerçekleşme kayıtlarını plan hedef bilgileriyle döner."""
     with get_connection() as conn:
         return _fetchall(
             conn,
-            f"""
-            SELECT {_BONUS_RESULT_COLUMNS}
-            FROM bonus_results br
-            JOIN employees e ON e.id = br.employee_id
-            WHERE br.employee_id = %s
-            ORDER BY br.created_at DESC, br.id DESC
+            """
+            SELECT
+                ae.id,
+                ae.employee_id,
+                ae.period_code,
+                ae.target_no,
+                ae.achievement_rate,
+                ae.earned_bonus,
+                ae.updated_at AS created_at,
+                COALESCE(ebt.payment_period, '—') AS period,
+                COALESCE(t.name, ebt.target_name, CONCAT('Hedef ', ae.target_no)) AS target_name,
+                COALESCE(ebt.target_amount, 0) AS target_bonus,
+                COALESCE(ebt.bonus_type, '90-100-130 Linear') AS bonus_type
+            FROM achievement_entries ae
+            LEFT JOIN employee_bonus_targets ebt
+                ON ebt.employee_id = ae.employee_id
+               AND ebt.period_code = ae.period_code
+               AND ebt.target_no = ae.target_no
+            LEFT JOIN topics t ON t.id = ebt.topic_id
+            WHERE ae.employee_id = %s
+            ORDER BY ae.updated_at DESC, ae.id DESC
             """,
             (employee_id,),
         )
@@ -670,7 +624,7 @@ def get_employee_bonus_summary(employee_id: int) -> dict[str, Any]:
             SELECT
                 COUNT(*) AS record_count,
                 COALESCE(SUM(earned_bonus), 0) AS total_earned
-            FROM bonus_results
+            FROM achievement_entries
             WHERE employee_id = %s
             """,
             (employee_id,),
@@ -1061,14 +1015,3 @@ def save_bonus_result_from_achievement(
     earned_bonus: float,
 ) -> None:
     save_achievement_entry(employee_id, period_code, target_no, achievement_rate, earned_bonus)
-    upsert_bonus_result(
-        employee_id,
-        payment_period,
-        target_name,
-        target_bonus,
-        achievement_rate,
-        bonus_type,
-        earned_bonus,
-        period_code=period_code,
-        target_no=target_no,
-    )

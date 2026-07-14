@@ -31,8 +31,7 @@ Ana tablolar:
 | `users` | Giriş hesapları |
 | `employee_bonus_profiles` | Çalışan toplam primi |
 | `employee_bonus_targets` | Dönem + hedef no bazlı plan (çoklu hedef) |
-| `achievement_entries` | Gerçekleşme kayıtları |
-| `bonus_results` | Hesaplanan prim sonuçları (upsert, mükerrer kayıt engelli) |
+| `achievement_entries` | Gerçekleşme ve hak edilen prim kayıtları |
 | `topics` | Konu kataloğu (isteğe bağlı) |
 
 ## Kurulum

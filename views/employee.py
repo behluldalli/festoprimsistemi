@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import customtkinter as ctk
 
-from db import get_employee_bonus_summary, get_employee_by_id, list_bonus_results_for_employee
+from db import get_employee_bonus_summary, get_employee_by_id, list_employee_bonus_history
 from utils import format_money, format_percent
 from views.common import Card, PageHeader, TableCard, clear_treeview, create_treeview, stat_card
 from views.theme import COLORS, FONTS, ghost_button
@@ -105,7 +105,7 @@ class EmployeeView(ctk.CTkFrame):
         self.total_label.configure(text=f"{format_money(summary['total_earned'])} TL")
         self.count_label.configure(text=str(summary["record_count"]))
 
-        self._results_cache = list_bonus_results_for_employee(self.employee["id"])
+        self._results_cache = list_employee_bonus_history(self.employee["id"])
         clear_treeview(self.bonus_tree)
 
         for result in self._results_cache:

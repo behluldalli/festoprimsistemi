@@ -5,6 +5,7 @@ from __future__ import annotations
 from constants import (
     ACHIEVEMENT_FULL,
     ACHIEVEMENT_MIN,
+    ACHIEVEMENT_PERIODS,
     BASE_EARN_RATIO,
     CAP_MULTIPLIER_QUARTER,
     CAP_MULTIPLIER_YEAR_END,
@@ -13,6 +14,8 @@ from constants import (
     YEAR_END_PERIOD_CODES,
     VARIABLE_EARN_RATIO,
 )
+
+QUARTER_COUNT = len(ACHIEVEMENT_PERIODS)
 
 
 def uses_year_end_caps(period_code: str) -> bool:
@@ -60,6 +63,71 @@ def calculate_bonus(
 
     earned = calculator(target_bonus, achievement_rate, period_code)
     return round(max(0.0, earned), 2)
+
+
+def is_year_end_payment(payment_period: str) -> bool:
+    """Excel $H$3 satırındaki Yıl Sonu ödeme periyodu."""
+    normalized = payment_period.strip().lower().replace("ı", "i")
+    return "yil" in normalized or "year" in normalized
+
+
+def compute_plan_totals(
+    entries: list[tuple[float, str]],
+) -> dict[str, float]:
+    """
+    Excel D/E/F sütunları:
+    - total: =SUM(H:Q) hedef tutarları
+    - quarter: =SUMIF($H$3:$Q$3,"Çeyrek",H:Q)
+    - year_end: =SUMIF($H$3:$Q$3,"Yıl",H:Q)
+    """
+    total = 0.0
+    quarter = 0.0
+    year_end = 0.0
+    for amount, payment_period in entries:
+        amount = float(amount or 0)
+        if amount <= 0:
+            continue
+        total += amount
+        if is_year_end_payment(payment_period):
+            year_end += amount
+        else:
+            quarter += amount
+    return {"total": total, "quarter": quarter, "year_end": year_end}
+
+
+def compute_earned_summary(
+    entries: list[tuple[float, str, float | None, str]],
+    period_code: str,
+) -> dict[str, float | bool]:
+    """
+    Excel AL / AM sütunları:
+    - total_earned (AL): tüm hedeflerin hak edilen toplamı (AB:AK)
+    - quarter_period_payout (AM): AL / çeyrek sayısı (4) — aktif Q sekmesinde ödenecek
+    """
+    earned_entries: list[tuple[float, str]] = []
+    for amount, payment_period, rate, bonus_type in entries:
+        amount = float(amount or 0)
+        if amount <= 0 or rate is None:
+            continue
+        earned = calculate_bonus(amount, rate, bonus_type, period_code)
+        earned_entries.append((earned, payment_period))
+
+    total_earned = sum(earned for earned, _ in earned_entries)
+    quarter_earned = sum(
+        earned for earned, payment in earned_entries if not is_year_end_payment(payment)
+    )
+    year_end_earned = sum(
+        earned for earned, payment in earned_entries if is_year_end_payment(payment)
+    )
+    quarter_period_payout = total_earned / QUARTER_COUNT if QUARTER_COUNT else 0.0
+
+    return {
+        "total_earned": total_earned,
+        "quarter_period_payout": quarter_period_payout,
+        "quarter_earned": quarter_earned,
+        "year_end_earned": year_end_earned,
+        "has_achievements": bool(earned_entries),
+    }
 
 
 def _earn_between_90_and_100(target_bonus: float, achievement_rate: float) -> float:

@@ -6,9 +6,9 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import customtkinter as ctk
-from PIL import Image
+from PIL import Image, ImageEnhance
 
-from bonus_calculator import calculate_bonus
+from bonus_calculator import calculate_bonus, compute_plan_totals, is_year_end_payment
 from constants import (
     ACHIEVEMENT_PERIODS,
     BONUS_TYPES,
@@ -24,25 +24,29 @@ from constants import (
 )
 from db import (
     add_employee_with_user,
+    deactivate_employee,
+    employee_has_stored_data,
     get_employee_bonus_profile,
     get_employee_bonus_summary,
     get_employee_bonus_targets,
+    get_employee_record,
     list_achievement_rows,
     list_all_achievement_rows,
-    list_bonus_results_for_employee,
+    list_employee_bonus_history,
     list_employees,
+    list_inactive_employees,
     list_topics,
     save_bonus_result_from_achievement,
     save_employee_bonus_plan,
 )
+from views.admin_achievement_grid import AchievementGridPanel
+from views.admin_earned_grid import EarnedGridPanel
 from views.admin_topics import TopicsPanel
 from excel_import import import_bonus_excel
 from utils import (
-    format_achievement_input,
     format_decimal_input,
     format_money,
     format_percent,
-    parse_achievement_rate,
     parse_decimal,
 )
 from views.common import department_label, make_entry
@@ -57,9 +61,14 @@ from views.theme import (
     TREEVIEW_STYLE,
     _TTK_COMBO,
     festo_bordered_frame,
+    FestoDropdownButton,
+    festo_nav_separator,
     festo_stat_tile,
+    festo_toolbar_tab,
     ghost_button,
     primary_button,
+    set_toolbar_tab_active,
+    show_festo_dropdown,
     show_festo_popup_menu,
     toolbar_button,
 )
@@ -68,7 +77,7 @@ _CELL_FONT = ("Segoe UI", 10)
 _CELL_FONT_BOLD = ("Segoe UI", 10, "bold")
 _CELL_H = 28
 _META_H = 26
-_DATA_H = 52
+_DATA_H = 28
 
 _W = {
     "name": 120,
@@ -136,6 +145,114 @@ class _EmployeeAddDialog(ctk.CTkToplevel):
             messagebox.showerror("Hata", str(exc))
 
 
+class _ArchivedEmployeesDialog(ctk.CTkToplevel):
+    def __init__(self, parent: tk.Misc) -> None:
+        super().__init__(parent)
+        self.title("Arşivlenmiş Çalışanlar")
+        self.geometry("720x460")
+        self.minsize(600, 380)
+        self.transient(parent.winfo_toplevel())
+        self.grab_set()
+        self.configure(fg_color=EXCEL["bg"])
+
+        title_bar = tk.Frame(self, bg=EXCEL["toolbar_top"], height=40)
+        title_bar.pack(fill="x")
+        title_bar.pack_propagate(False)
+        tk.Label(
+            title_bar,
+            text="ARŞİVLENMİŞ ÇALIŞANLAR",
+            font=("Segoe UI", 9, "bold"),
+            fg=EXCEL["text_muted"],
+            bg=EXCEL["toolbar_top"],
+        ).pack(side="left", padx=16, pady=10)
+        tk.Frame(title_bar, bg=FESTO_BLUE, height=2).pack(side=tk.BOTTOM, fill=tk.X)
+
+        content = tk.Frame(self, bg=EXCEL["bg"])
+        content.pack(fill="both", expand=True, padx=16, pady=12)
+
+        hint = tk.Label(
+            content,
+            text="Listeden çıkarılan çalışanların prim verileri burada saklanır. Detay için satıra çift tıklayın.",
+            font=("Segoe UI", 9),
+            fg=EXCEL["text_muted"],
+            bg=EXCEL["bg"],
+            anchor="w",
+            wraplength=660,
+            justify="left",
+        )
+        hint.pack(fill="x", pady=(0, 10))
+
+        table_card = festo_bordered_frame(content)
+        table_card.pack(fill="both", expand=True)
+        table_inner = table_card._festo_inner  # type: ignore[attr-defined]
+
+        cols = {
+            "full_name": ("Ad Soyad", 200),
+            "department": ("Bölüm", 120),
+            "position": ("Function", 120),
+            "created_at": ("Kayıt", 140),
+            "has_data": ("Veri", 70),
+        }
+        wrap = tk.Frame(table_inner, bg=EXCEL["border"])
+        wrap.pack(fill="both", expand=True, padx=6, pady=6)
+        inner = tk.Frame(wrap, bg="#FFFFFF")
+        inner.pack(fill=tk.BOTH, expand=True, padx=1, pady=1)
+
+        self.tree = ttk.Treeview(inner, columns=tuple(cols), show="headings", height=12, style=TREEVIEW_STYLE)
+        scroll = ttk.Scrollbar(inner, orient="vertical", command=self.tree.yview, style="Festo.Vertical.TScrollbar")
+        self.tree.configure(yscrollcommand=scroll.set)
+        for key, (label, width) in cols.items():
+            anchor = "w" if key == "full_name" else "center"
+            self.tree.heading(key, text=label, anchor=anchor)
+            self.tree.column(key, width=width, minwidth=width, anchor=anchor, stretch=key == "full_name")
+        self.tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+
+        self.employees: list[dict] = []
+        self._load_rows()
+        self.tree.bind("<Double-Button-1>", lambda _e: self._open_selected())
+        self.tree.bind("<Return>", lambda _e: self._open_selected())
+
+        footer = tk.Frame(self, bg=EXCEL["toolbar_top"], height=48)
+        footer.pack(fill="x", side=tk.BOTTOM)
+        footer.pack_propagate(False)
+        tk.Frame(footer, bg=EXCEL["border"], height=1).pack(fill=tk.X)
+        btn_row = tk.Frame(footer, bg=EXCEL["toolbar_top"])
+        btn_row.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+        ghost_button(btn_row, text="Kapat", width=100, command=self.destroy).pack(side="right")
+        primary_button(btn_row, text="Detayı Gör", width=110, command=self._open_selected).pack(side="right", padx=(0, 8))
+
+    def _load_rows(self) -> None:
+        self.tree.delete(*self.tree.get_children())
+        self.employees = list_inactive_employees()
+        for employee in self.employees:
+            has_data = employee_has_stored_data(int(employee["id"]))
+            self.tree.insert(
+                "",
+                "end",
+                iid=str(employee["id"]),
+                values=(
+                    employee.get("full_name") or "—",
+                    department_label(employee.get("department")),
+                    (employee.get("position") or "").strip() or "—",
+                    employee.get("created_at") or "—",
+                    "Var" if has_data else "—",
+                ),
+            )
+
+    def _open_selected(self) -> None:
+        selected = self.tree.selection()
+        if not selected:
+            messagebox.showinfo("Bilgi", "Görüntülemek için bir çalışan seçin.")
+            return
+        employee_id = int(selected[0])
+        employee = get_employee_record(employee_id)
+        if employee is None:
+            messagebox.showerror("Hata", "Çalışan kaydı bulunamadı.")
+            return
+        _EmployeeDetailDialog(self, employee, focus_period="Q1", archived=True)
+
+
 _DETAIL_COLUMNS = {
     "target_no": ("#", 40),
     "target_name": ("Hedef", 200),
@@ -158,11 +275,20 @@ _HISTORY_COLUMNS = {
 
 
 class _EmployeeDetailDialog(ctk.CTkToplevel):
-    def __init__(self, parent: tk.Misc, employee: dict, *, focus_period: str) -> None:
+    def __init__(
+        self,
+        parent: tk.Misc,
+        employee: dict,
+        *,
+        focus_period: str,
+        archived: bool = False,
+    ) -> None:
         super().__init__(parent)
         self.employee = employee
         self.focus_period = focus_period
-        self.title(f"Çalışan Detayı — {employee['full_name']}")
+        self.archived = archived or not bool(employee.get("is_active", 1))
+        suffix = " (Arşiv)" if self.archived else ""
+        self.title(f"Çalışan Detayı — {employee['full_name']}{suffix}")
         self.geometry("980x600")
         self.minsize(840, 500)
         self.transient(parent.winfo_toplevel())
@@ -198,10 +324,32 @@ class _EmployeeDetailDialog(ctk.CTkToplevel):
             fg=EXCEL["text"],
             bg=EXCEL["toolbar_top"],
         ).pack(side="left", padx=10)
+        if self.archived:
+            tk.Label(
+                title_bar,
+                text="ARŞİV",
+                font=("Segoe UI", 8, "bold"),
+                fg="#FFFFFF",
+                bg=EXCEL["text_muted"],
+                padx=6,
+                pady=1,
+            ).pack(side="left", padx=(0, 8))
         tk.Frame(title_bar, bg=FESTO_BLUE, height=2).pack(side=tk.BOTTOM, fill=tk.X)
 
         content = tk.Frame(self, bg=EXCEL["bg"])
         content.pack(fill="both", expand=True, padx=16, pady=12)
+
+        if self.archived:
+            tk.Label(
+                content,
+                text="Bu çalışan listeden çıkarılmıştır. Prim planı ve geçmiş kayıtları arşivde saklanmaktadır.",
+                font=("Segoe UI", 9),
+                fg=EXCEL["text_muted"],
+                bg=EXCEL["bg"],
+                anchor="w",
+                wraplength=900,
+                justify="left",
+            ).pack(fill="x", pady=(0, 8))
 
         summary_card = festo_bordered_frame(content)
         summary_card.pack(fill="x", pady=(0, 10))
@@ -212,7 +360,10 @@ class _EmployeeDetailDialog(ctk.CTkToplevel):
         meta = (
             ("Bölüm", department_label(self.employee.get("department"))),
             ("Function", (self.employee.get("position") or "").strip() or "—"),
-            ("Kullanıcı", (self.employee.get("username") or "").strip() or "—"),
+            (
+                "Kullanıcı",
+                self._display_username(self.employee.get("username")),
+            ),
         )
         for idx, (label, value) in enumerate(meta):
             cell = tk.Frame(info_row, bg="#FFFFFF")
@@ -262,7 +413,7 @@ class _EmployeeDetailDialog(ctk.CTkToplevel):
         hist_frame = tk.Frame(self.notebook, bg="#FFFFFF")
         self.notebook.add(hist_frame, text="Prim Geçmişi")
         hist_tree = self._make_tree(hist_frame, _HISTORY_COLUMNS)
-        for result in list_bonus_results_for_employee(employee_id):
+        for result in list_employee_bonus_history(employee_id):
             hist_tree.insert(
                 "",
                 "end",
@@ -286,6 +437,13 @@ class _EmployeeDetailDialog(ctk.CTkToplevel):
         btn_row = tk.Frame(footer, bg=EXCEL["toolbar_top"])
         btn_row.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
         primary_button(btn_row, text="Kapat", width=100, command=self.destroy).pack(side="right")
+
+    @staticmethod
+    def _display_username(username: str | None) -> str:
+        value = (username or "").strip()
+        if not value or "__inactive__" in value:
+            return "— (pasif)"
+        return value
 
     def _make_tree(
         self,
@@ -362,6 +520,7 @@ class AdminView(ctk.CTkFrame):
         self.period_code = ACHIEVEMENT_PERIODS[0]
         self.current_page = "plan"
         self.visible_quarter_slots = DEFAULT_VISIBLE_TARGET_SLOTS
+        self.quarter_slot_floor = DEFAULT_VISIBLE_TARGET_SLOTS
         self.topic_labels: list[str] = [NONE_TOPIC_LABEL]
         self.topic_id_by_label: dict[str, int | None] = {NONE_TOPIC_LABEL: None}
         self.employee_rows: list[dict] = []
@@ -456,6 +615,10 @@ class AdminView(ctk.CTkFrame):
     def _set_department_filter(self, department: str) -> None:
         self.department_filter = department
         self._update_dept_header_label()
+        if hasattr(self, "achievement_panel"):
+            self.achievement_panel._update_dept_header_label()
+        if hasattr(self, "earned_panel"):
+            self.earned_panel._update_dept_header_label()
         self._reload_employee_rows()
 
     def _reload_employee_rows(self) -> None:
@@ -466,18 +629,30 @@ class AdminView(ctk.CTkFrame):
             self._populate_row(row, employee["id"], self.period_code)
             self.employee_rows.append(row)
         self._ensure_body_spacer()
+        self._sync_achievement_grid()
         self._update_status_for_view(len(employees))
 
     def _update_status_for_view(self, shown_count: int) -> None:
+        if self.current_page == "topics":
+            return
+        if self.current_page == "achievement":
+            shown_count = len(self.achievement_panel.employee_rows)
+        elif self.current_page == "earned":
+            shown_count = len(self.earned_panel.employee_rows)
         self._update_breadcrumb(self.period_code, shown_count)
+        page_hints = {
+            "achievement": "Gerçekleşme",
+            "earned": "Hakedilen Prim",
+        }
+        page_hint = page_hints.get(self.current_page, "Hazır")
         if self.department_filter == _DEPARTMENT_FILTER_ALL:
             status = (
-                f"Hazır  ·  {self.period_code}  ·  {shown_count} çalışan  ·  {self.user['username']}"
+                f"{page_hint}  ·  {self.period_code}  ·  {shown_count} çalışan  ·  {self.user['username']}"
             )
         else:
             total = len(self.all_employees)
             status = (
-                f"Hazır  ·  {self.period_code}  ·  {shown_count}/{total} çalışan  ·  "
+                f"{page_hint}  ·  {self.period_code}  ·  {shown_count}/{total} çalışan  ·  "
                 f"{self.department_filter}  ·  {self.user['username']}"
             )
         self.status_label.configure(text=status)
@@ -500,6 +675,10 @@ class AdminView(ctk.CTkFrame):
             else:
                 self.meta_widgets["topic"][slot] = NONE_TOPIC_LABEL
                 header.configure(text=self._slot_label(slot))
+        if hasattr(self, "achievement_panel"):
+            self.achievement_panel.refresh_headers()
+        if hasattr(self, "earned_panel"):
+            self.earned_panel.refresh_headers()
 
     def _pick_topic_for_slot(self, slot: int) -> None:
         if self._is_year_end_slot(slot):
@@ -516,6 +695,87 @@ class AdminView(ctk.CTkFrame):
             items.append(("Önce Konular sekmesinde konu ekleyin", None))
         header = self.meta_widgets["topic_header"][slot]
         show_festo_popup_menu(self, header, items)
+
+    def _hedef_menu_content(self) -> tuple[str, list[tuple[str, object | None]]]:
+        min_slots = self._min_quarter_slots()
+        can_remove = self.visible_quarter_slots > min_slots
+        can_add = self.visible_quarter_slots < GRID_QUARTER_TARGETS
+        items: list[tuple[str, object | None]] = [
+            (
+                f"Hedef Sütunu Ekle  ({self.visible_quarter_slots}/{GRID_QUARTER_TARGETS})",
+                self._add_target_column if can_add else None,
+            ),
+            (
+                f"Hedef Sütunu Sil  (min. {min_slots})",
+                self._remove_target_column if can_remove else None,
+            ),
+        ]
+        return "Hedef Sütunları", items
+
+    def _calisan_menu_content(self) -> tuple[str, list[tuple[str, object | None]]]:
+        employees = self._filtered_employees()
+        archived_count = len(list_inactive_employees())
+        items: list[tuple[str, object | None]] = [
+            ("Çalışan Ekle", self._open_add_employee),
+            ("---", None),
+            (
+                "Çalışanı listeden çıkar",
+                self._pick_remove_employee_menu if employees else None,
+            ),
+            ("---", None),
+            (
+                f"Arşivlenmiş Çalışanlar  ({archived_count})",
+                self._open_archived_employees if archived_count else None,
+            ),
+        ]
+        return "Çalışan Yönetimi", items
+
+    def _pick_remove_employee_menu(self) -> None:
+        employees = self._filtered_employees()
+        if not employees:
+            messagebox.showinfo("Bilgi", "Listeden çıkarılacak çalışan yok.")
+            return
+        items = [
+            (emp["full_name"], lambda e=emp: self._deactivate_employee(e))
+            for emp in employees
+        ]
+        show_festo_dropdown(
+            self,
+            self.calisan_menu_btn.button,
+            "Çalışanı Çıkar",
+            items,
+            hover_mode=True,
+        )
+
+    def _deactivate_employee(self, employee: dict) -> None:
+        employee_id = int(employee["id"])
+        has_data = employee_has_stored_data(employee_id)
+        message = f"{employee['full_name']} aktif listeden çıkarılacak."
+        if has_data:
+            message += (
+                "\n\nBu çalışanın prim planı, gerçekleşme ve geçmiş kayıtları arşivde saklanır. "
+                "Arşivlenmiş Çalışanlar menüsünden görüntüleyebilirsiniz."
+            )
+        else:
+            message += "\n\nÇalışan kaydı pasif hale getirilecektir."
+        message += "\n\nDevam etmek istiyor musunuz?"
+        if not messagebox.askyesno("Onay", message):
+            return
+        try:
+            deactivate_employee(employee_id)
+            self.reload()
+            if has_data:
+                messagebox.showinfo(
+                    "Başarılı",
+                    f"{employee['full_name']} listeden çıkarıldı.\nVeriler arşivde saklandı.",
+                )
+            else:
+                messagebox.showinfo("Başarılı", f"{employee['full_name']} listeden çıkarıldı.")
+        except Exception as exc:
+            messagebox.showerror("Hata", str(exc))
+
+    def _open_archived_employees(self) -> None:
+        _ArchivedEmployeesDialog(self)
 
     def _assign_slot_topic(self, slot: int, topic_name: str) -> None:
         if self._is_year_end_slot(slot):
@@ -630,87 +890,91 @@ class AdminView(ctk.CTkFrame):
 
         tk.Label(right, text="|", fg=EXCEL["border"], bg=EXCEL["toolbar_top"]).pack(side="right", padx=8)
 
-        logo_frame = tk.Frame(right, bg=EXCEL["toolbar_top"])
-        logo_frame.pack(side="right")
         logo_path = resolve_asset(FESTO_START_IMAGE)
         if logo_path.exists():
             pil = Image.open(logo_path).convert("RGBA")
-            pil.thumbnail((90, 28), Image.Resampling.LANCZOS)
+            pil.thumbnail((155, 44), Image.Resampling.LANCZOS)
+            red, green, blue, alpha = pil.split()
+            rgb = ImageEnhance.Contrast(Image.merge("RGB", (red, green, blue))).enhance(1.25)
+            rgb = ImageEnhance.Color(rgb).enhance(1.15)
+            red, green, blue = rgb.split()
+            pil = Image.merge("RGBA", (red, green, blue, alpha))
             self._logo_image = ctk.CTkImage(light_image=pil, dark_image=pil, size=pil.size)
-            ctk.CTkLabel(logo_frame, image=self._logo_image, text="").pack()
+            ctk.CTkLabel(
+                right,
+                image=self._logo_image,
+                text="",
+                fg_color=EXCEL["toolbar_top"],
+            ).pack(side="right", padx=(0, 6), pady=2)
         else:
             tk.Label(
-                logo_frame,
+                right,
                 text="FESTO",
-                font=("Segoe UI", 14, "bold"),
+                font=("Segoe UI", 18, "bold"),
                 fg=FESTO_BLUE,
                 bg=EXCEL["toolbar_top"],
-            ).pack()
+            ).pack(side="right", padx=(0, 6), pady=2)
 
         tk.Frame(bar, bg=EXCEL["border"], height=1).pack(side=tk.BOTTOM, fill=tk.X)
 
     def _build_command_bar(self) -> None:
-        """İkincil araç çubuğu — sayfa geçişi, dönem sekmeleri ve aksiyonlar."""
+        """İlk ekran görüntüsündeki araç çubuğu — mega menü hover/tık ile açılır."""
         bar = tk.Frame(self, bg=EXCEL["toolbar_cmd"], height=36)
         bar.grid(row=1, column=0, sticky="ew")
         bar.grid_propagate(False)
 
         nav = tk.Frame(bar, bg=EXCEL["toolbar_cmd"])
         nav.pack(side="left", padx=(10, 0), pady=4)
-        for page_id, label in (("plan", "Prim Planı"), ("topics", "Konular")):
-            btn = tk.Button(
-                nav,
-                text=label,
-                font=("Segoe UI", 9, "bold"),
-                relief="flat",
-                bd=0,
-                padx=10,
-                pady=2,
-                cursor="hand2",
-                command=lambda p=page_id: self.show_page(p),
-            )
-            btn.pack(side="left", padx=1)
+        for page_id, label in (
+            ("plan", "Prim Planı"),
+            ("achievement", "Gerçekleşme"),
+            ("earned", "Hakedilen Prim"),
+            ("topics", "Konular"),
+        ):
+            btn = festo_toolbar_tab(nav, label, command=lambda p=page_id: self.show_page(p))
             self.nav_tab_buttons[page_id] = btn
 
-        sep_nav = tk.Frame(bar, bg=EXCEL["border"], width=1)
-        sep_nav.pack(side="left", fill="y", padx=10, pady=6)
+        festo_nav_separator(bar).pack(side="left", fill="y", padx=10, pady=6)
 
         self.period_tabs_frame = tk.Frame(bar, bg=EXCEL["toolbar_cmd"])
         self.period_tabs_frame.pack(side="left", pady=4)
-
         for period in ACHIEVEMENT_PERIODS:
-            btn = tk.Button(
+            btn = festo_toolbar_tab(
                 self.period_tabs_frame,
-                text=period,
-                font=("Segoe UI", 9, "bold"),
-                width=4,
-                relief="flat",
-                bd=0,
-                padx=10,
-                pady=2,
-                cursor="hand2",
+                period,
                 command=lambda p=period: self.load_period(p),
+                width=4,
             )
-            btn.pack(side="left", padx=1)
             self.period_tab_buttons[period] = btn
 
-        sep = tk.Frame(bar, bg=EXCEL["border"], width=1)
-        sep.pack(side="left", fill="y", padx=12, pady=6)
+        festo_nav_separator(bar).pack(side="left", fill="y", padx=12, pady=6)
 
-        self.plan_actions_frame = ctk.CTkFrame(bar, fg_color="transparent")
-        self.plan_actions_frame.pack(side="left", pady=4)
-        toolbar_button(self.plan_actions_frame, text="Kaydet", command=self._save_all, primary=True).pack(
+        self.toolbar_actions_frame = ctk.CTkFrame(bar, fg_color="transparent")
+        self.toolbar_actions_frame.pack(side="left", pady=4)
+        toolbar_button(
+            self.toolbar_actions_frame, text="Kaydet", command=self._save_all, primary=True
+        ).pack(side="left", padx=2)
+        toolbar_button(self.toolbar_actions_frame, text="Yenile", command=self.reload).pack(side="left", padx=2)
+
+        self.earned_actions_frame = ctk.CTkFrame(bar, fg_color="transparent")
+        toolbar_button(self.earned_actions_frame, text="Yenile", command=self.reload).pack(side="left", padx=2)
+
+        self.plan_only_actions_frame = ctk.CTkFrame(bar, fg_color="transparent")
+        self.plan_only_actions_frame.pack(side="left", pady=4)
+        toolbar_button(self.plan_only_actions_frame, text="Excel İçe Aktar", command=self._import_excel).pack(
             side="left", padx=2
         )
-        toolbar_button(self.plan_actions_frame, text="Yenile", command=self.reload).pack(side="left", padx=2)
-        toolbar_button(self.plan_actions_frame, text="Excel İçe Aktar", command=self._import_excel).pack(
-            side="left", padx=2
+        self.calisan_menu_btn = FestoDropdownButton(
+            self.plan_only_actions_frame,
+            "Çalışan",
+            self._calisan_menu_content,
+            menu_parent=self,
         )
-        toolbar_button(self.plan_actions_frame, text="Çalışan Ekle", command=self._open_add_employee).pack(
-            side="left", padx=2
-        )
-        toolbar_button(self.plan_actions_frame, text="+ Hedef Sütunu", command=self._add_target_column).pack(
-            side="left", padx=2
+        self.hedef_menu_btn = FestoDropdownButton(
+            self.plan_only_actions_frame,
+            "Hedef",
+            self._hedef_menu_content,
+            menu_parent=self,
         )
 
         tk.Button(
@@ -776,42 +1040,44 @@ class AdminView(ctk.CTkFrame):
 
     def _highlight_period_tab(self, period_code: str) -> None:
         for period, btn in self.period_tab_buttons.items():
-            if period == period_code:
-                btn.configure(bg=FESTO_BLUE, fg="#FFFFFF", activebackground=FESTO_NAVY)
-            else:
-                btn.configure(
-                    bg=EXCEL["toolbar_cmd"],
-                    fg=EXCEL["text"],
-                    activebackground=EXCEL["border_light"],
-                )
+            set_toolbar_tab_active(btn, period == period_code)
 
     def _highlight_nav_tab(self, page_id: str) -> None:
         for page, btn in self.nav_tab_buttons.items():
-            if page == page_id:
-                btn.configure(bg=FESTO_BLUE, fg="#FFFFFF", activebackground=FESTO_NAVY)
-            else:
-                btn.configure(
-                    bg=EXCEL["toolbar_cmd"],
-                    fg=EXCEL["text"],
-                    activebackground=EXCEL["border_light"],
-                )
+            set_toolbar_tab_active(btn, page == page_id)
 
     def show_page(self, page_id: str) -> None:
         self.current_page = page_id
         self._highlight_nav_tab(page_id)
-        on_plan = page_id == "plan"
-        if on_plan:
+        self.plan_shell.grid_remove()
+        self.achievement_shell.grid_remove()
+        self.earned_shell.grid_remove()
+        self.topics_panel.grid_remove()
+        self.period_tabs_frame.pack_forget()
+        self.toolbar_actions_frame.pack_forget()
+        self.earned_actions_frame.pack_forget()
+        self.plan_only_actions_frame.pack_forget()
+
+        if page_id == "plan":
             self.plan_shell.grid()
-            self.topics_panel.grid_remove()
             self.period_tabs_frame.pack(side="left", pady=4)
-            self.plan_actions_frame.pack(side="left", pady=4)
+            self.toolbar_actions_frame.pack(side="left", pady=4)
+            self.plan_only_actions_frame.pack(side="left", pady=4)
             self._update_breadcrumb(self.period_code, len(self.employee_rows))
-            self.project_label.configure(text=f"Prim Planı — {self.period_code}")
+        elif page_id == "achievement":
+            self.achievement_shell.grid()
+            self.period_tabs_frame.pack(side="left", pady=4)
+            self.toolbar_actions_frame.pack(side="left", pady=4)
+            self.achievement_panel.load_rows()
+            self._update_breadcrumb(self.period_code, len(self.achievement_panel.employee_rows))
+        elif page_id == "earned":
+            self.earned_shell.grid()
+            self.period_tabs_frame.pack(side="left", pady=4)
+            self.earned_actions_frame.pack(side="left", pady=4)
+            self.earned_panel.load_rows()
+            self._update_breadcrumb(self.period_code, len(self.earned_panel.employee_rows))
         else:
-            self.plan_shell.grid_remove()
             self.topics_panel.grid()
-            self.period_tabs_frame.pack_forget()
-            self.plan_actions_frame.pack_forget()
             self.breadcrumb_label.configure(text="Konular  /  Hedef tanımları")
             self.project_label.configure(text="Konu Yönetimi")
             self.topics_panel.refresh()
@@ -820,14 +1086,20 @@ class AdminView(ctk.CTkFrame):
             )
 
     def _update_breadcrumb(self, period_code: str, employee_count: int) -> None:
-        if self.current_page != "plan":
+        if self.current_page == "topics":
             return
-        parts = ["Prim Planı", period_code]
+        page_labels = {
+            "plan": "Prim Planı",
+            "achievement": "Gerçekleşme",
+            "earned": "Hakedilen Prim",
+        }
+        page_label = page_labels.get(self.current_page, "Prim Planı")
+        parts = [page_label, period_code]
         if self.department_filter != _DEPARTMENT_FILTER_ALL:
             parts.append(self.department_filter)
         parts.append(f"{employee_count} çalışan")
         self.breadcrumb_label.configure(text="  /  ".join(parts))
-        self.project_label.configure(text=f"Prim Planı — {period_code}")
+        self.project_label.configure(text=f"{page_label} — {period_code}")
 
     # ------------------------------------------------------------------
     # Tablo — scrollbar yok, tam genişlik grid
@@ -858,6 +1130,41 @@ class AdminView(ctk.CTkFrame):
         self.topics_panel.grid(row=0, column=0, sticky="nsew")
         self.topics_panel.grid_remove()
 
+        self.achievement_shell = tk.Frame(self.content_frame, bg=EXCEL["border"], bd=1, relief=tk.SOLID)
+        self.achievement_shell.grid(row=0, column=0, sticky="nsew")
+        self.achievement_shell.grid_rowconfigure(0, weight=1)
+        self.achievement_shell.grid_columnconfigure(0, weight=1)
+        self.achievement_panel = AchievementGridPanel(self.achievement_shell, self)
+        self.achievement_panel.pack(fill="both", expand=True)
+        self.achievement_shell.grid_remove()
+
+        self.earned_shell = tk.Frame(self.content_frame, bg=EXCEL["border"], bd=1, relief=tk.SOLID)
+        self.earned_shell.grid(row=0, column=0, sticky="nsew")
+        self.earned_shell.grid_rowconfigure(0, weight=1)
+        self.earned_shell.grid_columnconfigure(0, weight=1)
+        self.earned_panel = EarnedGridPanel(self.earned_shell, self)
+        self.earned_panel.pack(fill="both", expand=True)
+        self.earned_shell.grid_remove()
+
+    def _sync_achievement_grid(self, *, rebuild: bool = False) -> None:
+        if not hasattr(self, "achievement_panel"):
+            return
+        if rebuild:
+            self.achievement_panel.rebuild_and_load()
+        else:
+            self.achievement_panel.refresh_headers()
+            self.achievement_panel.load_rows()
+        self._sync_earned_grid(rebuild=rebuild)
+
+    def _sync_earned_grid(self, *, rebuild: bool = False) -> None:
+        if not hasattr(self, "earned_panel"):
+            return
+        if rebuild:
+            self.earned_panel.rebuild_and_load()
+        else:
+            self.earned_panel.refresh_headers()
+            self.earned_panel.load_rows()
+
     def _on_topics_changed(self) -> None:
         self._reload_topic_catalog()
         self._refresh_topic_headers()
@@ -872,6 +1179,7 @@ class AdminView(ctk.CTkFrame):
             self.table.grid_rowconfigure(r, minsize=_META_H if r < 3 else _CELL_H, weight=0)
         self._build_grid_headers()
         self._refresh_topic_headers()
+        self._sync_achievement_grid(rebuild=True)
 
     def _add_target_column(self) -> None:
         if self.visible_quarter_slots >= GRID_QUARTER_TARGETS:
@@ -880,18 +1188,103 @@ class AdminView(ctk.CTkFrame):
                 f"En fazla {GRID_QUARTER_TARGETS} çeyrek hedef sütunu eklenebilir.",
             )
             return
-        self.visible_quarter_slots += 1
+        self.quarter_slot_floor = self.visible_quarter_slots + 1
+        self.visible_quarter_slots = self.quarter_slot_floor
         self._rebuild_grid()
-        self.load_period(self.period_code)
+        self._reload_period_rows()
+
+    def _min_quarter_slots(self) -> int:
+        needed = self._compute_visible_quarter_slots(self.all_employees, self.period_code)
+        return max(DEFAULT_VISIBLE_TARGET_SLOTS, needed)
+
+    def _quarter_slot_has_data(self, slot: int) -> bool:
+        if slot < len(self.employee_rows):
+            for row in self.employee_rows:
+                if slot >= len(row["amounts"]):
+                    continue
+                if row["amounts"][slot].get().strip():
+                    return True
+        target_no = self._slot_target_no(slot)
+        for employee in self.all_employees:
+            for target in get_employee_bonus_targets(employee["id"], self.period_code):
+                if int(target["target_no"]) != target_no:
+                    continue
+                if float(target.get("target_amount") or 0) > 0:
+                    return True
+        return False
+
+    def _remove_target_column(self) -> None:
+        min_slots = self._min_quarter_slots()
+        if self.visible_quarter_slots <= min_slots:
+            messagebox.showinfo(
+                "Bilgi",
+                f"En az {min_slots} çeyrek hedef sütunu kalmalıdır.",
+            )
+            return
+
+        last_slot = self.visible_quarter_slots - 1
+        if self._quarter_slot_has_data(last_slot):
+            label = self._slot_label(last_slot)
+            if not messagebox.askyesno(
+                "Onay",
+                f"{label} sütununda veri var. Silmek istediğinize emin misiniz?\n"
+                "İlgili hedef kayıtları kaldırılacaktır.",
+            ):
+                return
+            self._delete_period_target_no(self._slot_target_no(last_slot))
+
+        self.quarter_slot_floor = self.visible_quarter_slots - 1
+        self.visible_quarter_slots = self.quarter_slot_floor
+        self._rebuild_grid()
+        self._reload_period_rows()
+
+    def _target_row_to_plan(self, target: dict) -> dict:
+        return {
+            "target_no": int(target["target_no"]),
+            "topic_id": target.get("topic_id"),
+            "target_name": target["target_name"],
+            "payment_period": target["payment_period"],
+            "target_amount": float(target["target_amount"] or 0),
+            "bonus_type": target["bonus_type"],
+        }
+
+    def _delete_period_target_no(self, target_no: int) -> None:
+        for employee in self.all_employees:
+            targets = get_employee_bonus_targets(employee["id"], self.period_code)
+            remaining = [self._target_row_to_plan(t) for t in targets if int(t["target_no"]) != target_no]
+            if len(remaining) == len(targets):
+                continue
+            total_bonus = sum(t["target_amount"] for t in remaining)
+            save_employee_bonus_plan(employee["id"], total_bonus, {self.period_code: remaining})
+
+    def _resolve_visible_quarter_slots(self, period_code: str) -> int:
+        needed = self._compute_visible_quarter_slots(self.all_employees, period_code)
+        return min(max(self.quarter_slot_floor, needed), GRID_QUARTER_TARGETS)
+
+    def _reload_period_rows(self) -> None:
+        self._clear_rows()
+        self._load_column_meta(self.all_employees, self.period_code)
+        employees = self._filtered_employees()
+        for index, employee in enumerate(employees):
+            row = self._build_employee_row(employee, index)
+            self._populate_row(row, employee["id"], self.period_code)
+            self.employee_rows.append(row)
+        self._ensure_body_spacer()
+        self._update_dept_header_label()
+        self._sync_achievement_grid()
+        self._update_status_for_view(len(employees))
 
     def _compute_visible_quarter_slots(self, employees: list[dict], period_code: str) -> int:
         max_quarter = DEFAULT_VISIBLE_TARGET_SLOTS
         for employee in employees:
             targets = get_employee_bonus_targets(employee["id"], period_code)
+            quarter_targets = 0
             for target in targets:
-                if target.get("payment_period") == PERIOD_YEAR_END:
+                if is_year_end_payment(target.get("payment_period", "")):
                     continue
+                quarter_targets += 1
                 max_quarter = max(max_quarter, int(target["target_no"]))
+            max_quarter = max(max_quarter, quarter_targets)
         return min(max_quarter, GRID_QUARTER_TARGETS)
 
     def _build_grid_headers(self) -> None:
@@ -996,6 +1389,7 @@ class AdminView(ctk.CTkFrame):
                 style=_TTK_COMBO,
             )
             pay.set(PERIOD_YEAR_END if year_end else PERIOD_QUARTER)
+            pay.bind("<<ComboboxSelected>>", lambda _e: self._recalc_all_rows())
             pay.grid(row=1, column=col, sticky="nsew", padx=2, pady=2)
             self.meta_widgets["payment"].append(pay)
 
@@ -1007,6 +1401,7 @@ class AdminView(ctk.CTkFrame):
                 style=_TTK_COMBO,
             )
             btype.set(DEFAULT_BONUS_TYPE)
+            btype.bind("<<ComboboxSelected>>", lambda _e: self._recalc_all_rows())
             btype.grid(row=2, column=col, sticky="nsew", padx=2, pady=2)
             self.meta_widgets["bonus_type"].append(btype)
 
@@ -1062,11 +1457,17 @@ class AdminView(ctk.CTkFrame):
                 relief="flat",
             ).grid(row=row, column=col, sticky="nsew", padx=1, pady=1)
 
-        total_inner = self._grid_border(self.table, row, 3)
-        total_inner.configure(bg=bg)
-        total_e = self._cell_entry(total_inner, width=10, bg=bg)
-        total_e.pack(fill=tk.BOTH, expand=True, padx=1, pady=1)
-        total_e.bind("<KeyRelease>", lambda _e, r=widgets: self._recalc_row(r))
+        total_lbl = tk.Label(
+            self.table,
+            text="—",
+            font=_CELL_FONT,
+            bg=bg,
+            fg=EXCEL["text"],
+            anchor="e",
+            padx=6,
+            relief="flat",
+        )
+        total_lbl.grid(row=row, column=3, sticky="nsew", padx=1, pady=1)
 
         q_bonus_lbl = tk.Label(
             self.table,
@@ -1092,10 +1493,9 @@ class AdminView(ctk.CTkFrame):
         )
         y_bonus_lbl.grid(row=row, column=5, sticky="nsew", padx=1, pady=1)
 
-        widgets.update({"name": name_lbl, "total": total_e, "q_bonus": q_bonus_lbl, "y_bonus": y_bonus_lbl})
+        widgets.update({"name": name_lbl, "total": total_lbl, "q_bonus": q_bonus_lbl, "y_bonus": y_bonus_lbl})
         widgets["amounts"] = []
-        widgets["achievements"] = []
-        widgets["earned"] = []
+        widgets["achievement_rates"] = []
 
         for slot in range(self._total_slot_count()):
             col = self._slot_col(slot)
@@ -1103,22 +1503,11 @@ class AdminView(ctk.CTkFrame):
             cell.configure(bg=bg)
 
             amount_e = self._cell_entry(cell, width=8, bg=bg, height=22)
-            amount_e.pack(fill=tk.X, padx=1, pady=(2, 0))
+            amount_e.pack(fill=tk.X, padx=2, pady=3)
             amount_e.bind("<KeyRelease>", lambda _e, r=widgets: self._recalc_row(r))
 
-            ach_e = self._cell_entry(cell, width=8, justify="center", bg=bg, height=22)
-            ach_e.pack(fill=tk.X, padx=1, pady=(1, 0))
-            ach_e.configure(fg=EXCEL["text_muted"])
-            ach_e.bind("<FocusIn>", lambda _e, entry=ach_e: entry.configure(fg=EXCEL["text"]))
-            ach_e.bind("<FocusOut>", lambda _e, entry=ach_e: self._dim_if_empty(entry))
-            ach_e.bind("<KeyRelease>", lambda _e, r=widgets: self._recalc_row(r))
-
-            earned_lbl = tk.Label(cell, text="", font=("Segoe UI", 8), bg=bg, fg=EXCEL["success"], anchor="e")
-            earned_lbl.pack(fill=tk.X, padx=3, pady=(0, 2))
-
             widgets["amounts"].append(amount_e)
-            widgets["achievements"].append(ach_e)
-            widgets["earned"].append(earned_lbl)
+            widgets["achievement_rates"].append(None)
 
         self.table.grid_rowconfigure(row, minsize=_DATA_H, weight=0)
         return widgets
@@ -1144,8 +1533,6 @@ class AdminView(ctk.CTkFrame):
         self.load_period(period)
 
     def load_period(self, period_code: str) -> None:
-        if self.current_page != "plan":
-            self.show_page("plan")
         self.period_code = period_code
         self._highlight_period_tab(period_code)
         if hasattr(self, "period_header_label"):
@@ -1156,7 +1543,7 @@ class AdminView(ctk.CTkFrame):
             if self.department_filter not in self._department_options():
                 self.department_filter = _DEPARTMENT_FILTER_ALL
 
-        needed_slots = self._compute_visible_quarter_slots(self.all_employees, period_code)
+        needed_slots = self._resolve_visible_quarter_slots(period_code)
         if needed_slots != self.visible_quarter_slots:
             self.visible_quarter_slots = needed_slots
             self._rebuild_grid()
@@ -1172,6 +1559,7 @@ class AdminView(ctk.CTkFrame):
 
         self._ensure_body_spacer()
         self._update_dept_header_label()
+        self._sync_achievement_grid()
         self._update_status_for_view(len(employees))
 
     def reload(self) -> None:
@@ -1222,11 +1610,6 @@ class AdminView(ctk.CTkFrame):
             break
 
     def _populate_row(self, row: dict, employee_id: int, period_code: str) -> None:
-        profile = get_employee_bonus_profile(employee_id)
-        row["total"].delete(0, tk.END)
-        if profile and profile.get("total_bonus"):
-            row["total"].insert(0, format_decimal_input(profile["total_bonus"]))
-
         targets = get_employee_bonus_targets(employee_id, period_code)
         target_by_no = {int(t["target_no"]): t for t in targets}
         achievements = {
@@ -1236,9 +1619,8 @@ class AdminView(ctk.CTkFrame):
         for slot in range(self._total_slot_count()):
             target_no = self._slot_target_no(slot)
             amount_e = row["amounts"][slot]
-            ach_e = row["achievements"][slot]
             amount_e.delete(0, tk.END)
-            ach_e.delete(0, tk.END)
+            row["achievement_rates"][slot] = None
 
             target = target_by_no.get(target_no)
             if target and float(target.get("target_amount") or 0) > 0:
@@ -1246,8 +1628,7 @@ class AdminView(ctk.CTkFrame):
 
             ach = achievements.get(target_no)
             if ach and ach.get("achievement_rate") is not None:
-                ach_e.insert(0, format_achievement_input(float(ach["achievement_rate"])))
-                ach_e.configure(fg=EXCEL["text"])
+                row["achievement_rates"][slot] = float(ach["achievement_rate"])
 
         self._recalc_row(row)
 
@@ -1280,41 +1661,26 @@ class AdminView(ctk.CTkFrame):
         except ValueError:
             return None
 
-    def _parse_optional_achievement(self, text: str) -> float | None:
-        raw = text.strip()
-        if not raw:
-            return None
-        try:
-            return parse_achievement_rate(raw)
-        except ValueError:
-            return None
+    def _recalc_all_rows(self) -> None:
+        for row in self.employee_rows:
+            self._recalc_row(row)
 
     def _recalc_row(self, row: dict) -> None:
-        quarter_earned = 0.0
-        year_earned = 0.0
+        # Excel D/E/F: plan tutarları (hak edilen değil)
+        plan_entries: list[tuple[float, str]] = []
+        slot_count = min(len(row["amounts"]), self._total_slot_count())
 
-        for slot in range(self._total_slot_count()):
-            earned_lbl = row["earned"][slot]
+        for slot in range(slot_count):
             amount = self._parse_optional_decimal(row["amounts"][slot].get())
-            rate = self._parse_optional_achievement(row["achievements"][slot].get())
-
-            if amount is None or amount <= 0 or rate is None:
-                earned_lbl.configure(text="")
+            if amount is None or amount <= 0:
                 continue
+            meta = self._meta_for_slot(slot)
+            plan_entries.append((amount, meta["payment_period"]))
 
-            try:
-                meta = self._meta_for_slot(slot)
-                earned = calculate_bonus(amount, rate, meta["bonus_type"], self.period_code)
-                earned_lbl.configure(text=format_money(earned))
-                if meta["payment_period"] == PERIOD_YEAR_END or self._is_year_end_slot(slot):
-                    year_earned += earned
-                else:
-                    quarter_earned += earned
-            except Exception:
-                earned_lbl.configure(text="?")
-
-        row["q_bonus"].configure(text=format_money(quarter_earned) if quarter_earned else "—")
-        row["y_bonus"].configure(text=format_money(year_earned) if year_earned else "—")
+        plan = compute_plan_totals(plan_entries)
+        row["total"].configure(text=format_money(plan["total"]) if plan["total"] else "—")
+        row["q_bonus"].configure(text=format_money(plan["quarter"]) if plan["quarter"] else "—")
+        row["y_bonus"].configure(text=format_money(plan["year_end"]) if plan["year_end"] else "—")
 
     def _collect_row_targets(self, row: dict) -> tuple[list[dict], list[str]]:
         targets: list[dict] = []
@@ -1351,6 +1717,17 @@ class AdminView(ctk.CTkFrame):
         return targets, errors
 
     def _save_all(self) -> None:
+        if self.current_page == "achievement":
+            summary, errors = self.achievement_panel.save_all()
+            self.status_label.configure(text=summary)
+            if errors:
+                messagebox.showwarning("Kayıt tamamlandı", summary + "\n\n" + "\n".join(errors[:10]))
+            elif "0 çalışan" in summary:
+                messagebox.showinfo("Bilgi", "Kaydedilecek gerçekleşme oranı yok.")
+            else:
+                messagebox.showinfo("Başarılı", summary)
+            return
+
         saved_employees = 0
         saved_targets = 0
         saved_achievements = 0
@@ -1363,15 +1740,7 @@ class AdminView(ctk.CTkFrame):
                 continue
 
             employee_id = row["employee_id"]
-            total_raw = row["total"].get().strip()
-            if total_raw:
-                try:
-                    total_bonus = parse_decimal(total_raw)
-                except ValueError:
-                    errors.append(f"{row['name'].cget('text')}: geçersiz toplam prim")
-                    continue
-            else:
-                total_bonus = sum(t["target_amount"] for t in targets)
+            total_bonus = sum(t["target_amount"] for t in targets)
 
             try:
                 save_employee_bonus_plan(employee_id, total_bonus, {self.period_code: targets})
@@ -1382,7 +1751,7 @@ class AdminView(ctk.CTkFrame):
                 continue
 
             for slot in range(self._total_slot_count()):
-                rate = self._parse_optional_achievement(row["achievements"][slot].get())
+                rate = row["achievement_rates"][slot] if slot < len(row["achievement_rates"]) else None
                 amount = self._parse_optional_decimal(row["amounts"][slot].get())
                 if rate is None or amount is None or amount <= 0:
                     continue
